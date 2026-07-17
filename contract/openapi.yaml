@@ -1,0 +1,313 @@
+openapi: 3.1.0
+info:
+  title: OJO Recognition Core API
+  version: 1.0.0
+  description: Phase 1 contract for creating scans and receiving recognition results.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: https://api.ojo.app
+    description: Placeholder production server
+security:
+  - bearerAuth: []
+paths:
+  /v1/scans:
+    post:
+      operationId: createScan
+      summary: Create a scan from a captured image
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateScanRequest"
+      responses:
+        "201":
+          description: Scan accepted for processing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateScanResponse"
+        4XX:
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/scans/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ScanId"
+    get:
+      operationId: getScan
+      summary: Get the current scan result
+      responses:
+        "200":
+          description: Current scan state and available results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Scan"
+        4XX:
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/scans/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/ScanId"
+    get:
+      operationId: streamScanEvents
+      summary: Stream scan stages as they complete
+      responses:
+        "200":
+          description: |
+            Server-sent event stream. Each event is named `scan`; its `data`
+            field is a JSON-encoded Scan object representing the latest state.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |-
+                event: scan
+                data: {"scan_id":"6f9619ff-8b86-d011-b42d-00cf4fc964ff","status":"identified","identification":{"label":"Ray-Ban Wayfarer RB2140, tortoise","category":"eyewear","confidence":0.87,"alternates":[]},"measurement":null}
+          x-sse-event-schema:
+            $ref: "#/components/schemas/Scan"
+        4XX:
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Supabase anonymous-session bearer token.
+  parameters:
+    ScanId:
+      name: id
+      in: path
+      required: true
+      description: Scan identifier.
+      schema:
+        type: string
+        format: uuid
+  responses:
+    Problem:
+      description: RFC 7807 problem detail
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    CreateScanRequest:
+      type: object
+      additionalProperties: false
+      required: [image_ref, capture]
+      properties:
+        image_ref:
+          type: string
+          minLength: 1
+          description: Storage key of the uploaded JPEG or HEIC image.
+        capture:
+          $ref: "#/components/schemas/Capture"
+    Capture:
+      type: object
+      additionalProperties: false
+      required: [mode, device_model, focal_length_mm, timestamp, location]
+      properties:
+        mode:
+          type: string
+          const: tap
+        device_model:
+          type: string
+        focal_length_mm:
+          type: number
+          exclusiveMinimum: 0
+        timestamp:
+          type: string
+          format: date-time
+        location:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/CaptureLocation"
+    CaptureLocation:
+      type: object
+      additionalProperties: false
+      description: Reserved for Phase 2 capture location data.
+    CreateScanResponse:
+      type: object
+      additionalProperties: false
+      required: [scan_id, status]
+      properties:
+        scan_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          const: processing
+    Scan:
+      type: object
+      additionalProperties: false
+      required: [scan_id, status, measurement]
+      properties:
+        scan_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [processing, identified, dossier_ready, failed]
+        identification:
+          $ref: "#/components/schemas/Identification"
+        fast_dossier:
+          $ref: "#/components/schemas/FastDossier"
+        measurement:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/Measurement"
+    Measurement:
+      type: object
+      additionalProperties: false
+      description: Reserved for Phase 2 measurement data.
+    Identification:
+      type: object
+      additionalProperties: false
+      required: [label, category, confidence, alternates]
+      properties:
+        label:
+          type: string
+        category:
+          type: string
+        confidence:
+          $ref: "#/components/schemas/Confidence"
+        alternates:
+          type: array
+          items:
+            $ref: "#/components/schemas/Alternate"
+    Alternate:
+      type: object
+      additionalProperties: false
+      required: [label, confidence]
+      properties:
+        label:
+          type: string
+        confidence:
+          $ref: "#/components/schemas/Confidence"
+    Confidence:
+      type: number
+      minimum: 0
+      maximum: 1
+      description: Real model-derived confidence; never hardcoded.
+    FastDossier:
+      type: object
+      additionalProperties: false
+      required: [summary, sections, sources, generated_in_ms, truncated]
+      properties:
+        summary:
+          type: string
+          description: Markdown summary.
+        sections:
+          type: array
+          items:
+            oneOf:
+              - $ref: "#/components/schemas/MaterialsSection"
+              - $ref: "#/components/schemas/BrandSection"
+              - $ref: "#/components/schemas/RetailSection"
+              - $ref: "#/components/schemas/SpecsSection"
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/Source"
+        generated_in_ms:
+          type: integer
+          minimum: 0
+        truncated:
+          type: boolean
+          description: True when the hard time or cost budget was exceeded.
+    MaterialsSection:
+      allOf:
+        - $ref: "#/components/schemas/MarkdownSection"
+        - type: object
+          properties:
+            kind:
+              const: materials
+    BrandSection:
+      allOf:
+        - $ref: "#/components/schemas/MarkdownSection"
+        - type: object
+          properties:
+            kind:
+              const: brand
+    SpecsSection:
+      allOf:
+        - $ref: "#/components/schemas/MarkdownSection"
+        - type: object
+          properties:
+            kind:
+              const: specs
+    MarkdownSection:
+      type: object
+      additionalProperties: false
+      required: [kind, title, body_md]
+      properties:
+        kind:
+          type: string
+        title:
+          type: string
+        body_md:
+          type: string
+    RetailSection:
+      type: object
+      additionalProperties: false
+      required: [kind, title, items]
+      properties:
+        kind:
+          type: string
+          const: retail
+        title:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RetailItem"
+    RetailItem:
+      type: object
+      additionalProperties: false
+      required: [seller, price, url, tier]
+      properties:
+        seller:
+          type: string
+        price:
+          type: string
+        url:
+          type: string
+          format: uri
+        tier:
+          type: string
+          enum: [retail]
+    Source:
+      type: object
+      additionalProperties: false
+      required: [title, url]
+      properties:
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
+    Problem:
+      type: object
+      additionalProperties: true
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 100
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri-reference
