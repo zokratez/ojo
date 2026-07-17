@@ -15,19 +15,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: ojo/package-lock.json
+          cache-dependency-path: package-lock.json
       - name: Install dependencies
-        working-directory: ojo
         run: npm ci
       - name: Lint
-        working-directory: ojo
         run: npm run lint
       - name: Typecheck
-        working-directory: ojo
         run: npm run typecheck
       - name: Test
-        working-directory: ojo
         run: npm test
       - name: Validate OpenAPI contract
-        working-directory: ojo
         run: npm run validate:contract
