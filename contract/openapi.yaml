@@ -12,10 +12,83 @@ servers:
 security:
   - bearerAuth: []
 paths:
+  /v1/images:
+    post:
+      operationId: storeImage
+      summary: Store a JPEG and return its relative image_ref
+      description: |
+        Local mode only. The body is the raw JPEG bytes. The returned
+        image_ref is `{userId}/{uuid}.jpg` and is sent to POST /v1/scans.
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: Image stored on local disk
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoredImage"
+        4XX:
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/videos:
+    post:
+      operationId: storeVideo
+      summary: Store a short video and return its image_ref
+      description: |
+        Local mode only. The body is the raw video bytes (MP4, MOV, or WebM).
+        The clip must be 25 MB or smaller and 8 seconds or shorter. The server
+        keeps the original and about three JPEG frames. The returned image_ref
+        is `{userId}/{uuid}.mp4`, `.mov`, or `.webm` and is sent to POST /v1/scans.
+        The scan response is the same shape as a photo: one identification.
+      requestBody:
+        required: true
+        content:
+          video/mp4:
+            schema:
+              type: string
+              format: binary
+          video/quicktime:
+            schema:
+              type: string
+              format: binary
+          video/webm:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: Video and frames stored on local disk
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoredImage"
+        "400":
+          description: Empty, unreadable, or longer than 8 seconds
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Larger than 25 MB
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        4XX:
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
   /v1/scans:
     post:
       operationId: createScan
-      summary: Create a scan from a captured image
+      summary: Create a scan from a captured image or short video
       requestBody:
         required: true
         content:
@@ -79,7 +152,7 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: Supabase anonymous-session bearer token.
+      description: Supabase anonymous-session bearer token, or the local dev token when the server is in local mode.
   parameters:
     ScanId:
       name: id
@@ -105,7 +178,10 @@ components:
         image_ref:
           type: string
           minLength: 1
-          description: Storage key of the uploaded JPEG or HEIC image.
+          description: |
+            Storage key of the uploaded capture. In local mode this is the
+            relative key `{userId}/{uuid}.jpg` from POST /v1/images, or
+            `{userId}/{uuid}.mp4`, `.mov`, or `.webm` from POST /v1/videos.
         capture:
           $ref: "#/components/schemas/Capture"
     Capture:
@@ -132,6 +208,17 @@ components:
       type: object
       additionalProperties: false
       description: Reserved for Phase 2 capture location data.
+    StoredImage:
+      type: object
+      additionalProperties: false
+      required: [image_ref]
+      properties:
+        image_ref:
+          type: string
+          minLength: 1
+          description: |
+            Relative key `{userId}/{uuid}.jpg` for a photo, or
+            `{userId}/{uuid}.mp4`, `.mov`, or `.webm` for a short video.
     CreateScanResponse:
       type: object
       additionalProperties: false
@@ -158,6 +245,11 @@ components:
           $ref: "#/components/schemas/Identification"
         fast_dossier:
           $ref: "#/components/schemas/FastDossier"
+        failure:
+          $ref: "#/components/schemas/Problem"
+          description: |
+            Present when status is failed. This is an error, not a product
+            identification.
         measurement:
           anyOf:
             - type: "null"
@@ -181,6 +273,116 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Alternate"
+        exact_name:
+          type: ["string", "null"]
+        printed_text:
+          type: array
+          items:
+            type: string
+        model_codes:
+          type: array
+          items:
+            type: string
+        colors:
+          type: array
+          items:
+            type: string
+        materials:
+          type: array
+          items:
+            type: string
+        font_name:
+          type: ["string", "null"]
+          description: Typeface name only when identifiable from the pixels. Otherwise null.
+        font_size:
+          anyOf:
+            - $ref: "#/components/schemas/FontSizeFact"
+            - type: "null"
+        size:
+          anyOf:
+            - $ref: "#/components/schemas/SizeFact"
+            - type: "null"
+          description: Not a measurement. Null when the image does not support a size.
+        depth:
+          anyOf:
+            - $ref: "#/components/schemas/DepthFact"
+            - type: "null"
+          description: Not a depth sensor reading. Null when the image does not support a depth.
+        visible_attributes:
+          $ref: "#/components/schemas/VisibleAttributes"
+    FontSizeFact:
+      type: object
+      additionalProperties: false
+      required: [value, unit, basis]
+      properties:
+        value:
+          type: ["number", "null"]
+        unit:
+          type: ["string", "null"]
+        basis:
+          anyOf:
+            - type: string
+              enum: ["printed", "visual estimate"]
+            - type: "null"
+    SizeFact:
+      type: object
+      additionalProperties: false
+      required: [length, width, height, unit, basis]
+      properties:
+        length:
+          type: ["number", "null"]
+        width:
+          type: ["number", "null"]
+        height:
+          type: ["number", "null"]
+        unit:
+          type: ["string", "null"]
+        basis:
+          anyOf:
+            - type: string
+              enum:
+                [
+                  "printed on package",
+                  "known product record",
+                  "visual estimate",
+                ]
+            - type: "null"
+    DepthFact:
+      type: object
+      additionalProperties: false
+      required: [value, unit, basis]
+      properties:
+        value:
+          type: ["number", "null"]
+        unit:
+          type: ["string", "null"]
+        basis:
+          anyOf:
+            - type: string
+              enum:
+                [
+                  "printed on package",
+                  "known product record",
+                  "visual estimate",
+                ]
+            - type: "null"
+    VisibleAttributes:
+      type: object
+      additionalProperties: false
+      required: [colors, text_seen, materials_guess]
+      properties:
+        colors:
+          type: array
+          items:
+            type: string
+        text_seen:
+          type: array
+          items:
+            type: string
+        materials_guess:
+          type: array
+          items:
+            type: string
     Alternate:
       type: object
       additionalProperties: false

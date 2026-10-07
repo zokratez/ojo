@@ -7,7 +7,9 @@ import Fastify, {
 } from "fastify";
 import { z } from "zod";
 
+import { isJpeg } from "./jpeg.js";
 import { createScanSchema } from "./schemas.js";
+import { MAX_VIDEO_BYTES, VideoRejected, videoMediaType } from "./video.js";
 import type {
   AuthenticatedUser,
   Authenticator,
@@ -16,6 +18,7 @@ import type {
   Scan,
   ScanRecord,
   ScanRepository,
+  StoredImage,
   VisionService,
 } from "./types.js";
 
@@ -56,12 +59,27 @@ function toScan(record: ScanRecord): Scan {
     scan_id: record.id,
     status: record.status,
     ...(record.identification ? { identification: record.identification } : {}),
+    ...(record.failure ? { failure: record.failure } : {}),
     measurement: null,
   };
 }
 
 export function buildApp(dependencies: AppDependencies): FastifyInstance {
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
+  app.addContentTypeParser(
+    "image/jpeg",
+    { parseAs: "buffer" },
+    (_request, body, done) => {
+      done(null, body);
+    },
+  );
+  app.addContentTypeParser(
+    ["video/mp4", "video/quicktime", "video/webm"],
+    { parseAs: "buffer" },
+    (_request, body, done) => {
+      done(null, body);
+    },
+  );
   const events = new EventEmitter();
 
   async function authenticate(
@@ -97,17 +115,25 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     return user;
   }
 
+  async function loadCapture(
+    user: AuthenticatedUser,
+    imageRef: string,
+  ): Promise<StoredImage[]> {
+    const loadImages = dependencies.repository.loadImages;
+    if (loadImages) {
+      return loadImages.call(dependencies.repository, user, imageRef);
+    }
+    return [await dependencies.repository.loadImage(user, imageRef)];
+  }
+
   async function processScan(
     user: AuthenticatedUser,
     record: ScanRecord,
   ): Promise<void> {
     const startedAt = performance.now();
     try {
-      const image = await dependencies.repository.loadImage(
-        user,
-        record.imageRef,
-      );
-      const result = await dependencies.vision.identify(image);
+      const images = await loadCapture(user, record.imageRef);
+      const result = await dependencies.vision.identify(images);
       const updated = await dependencies.repository.identify(
         user,
         record.id,
@@ -135,6 +161,93 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
       }
     }
   }
+
+  app.post("/v1/images", async (request, reply) => {
+    const user = await authenticate(request, reply);
+    if (!user) return reply;
+    const storeImage = dependencies.repository.storeImage;
+    if (!storeImage) {
+      return sendProblem(
+        reply,
+        problem(
+          404,
+          "Not found",
+          "This server does not accept raw image uploads.",
+          request.url,
+        ),
+      );
+    }
+    const body = request.body;
+    if (!Buffer.isBuffer(body) || !isJpeg(new Uint8Array(body))) {
+      return sendProblem(
+        reply,
+        problem(400, "Invalid request", "Image must be a JPEG.", request.url),
+      );
+    }
+    const imageRef = await storeImage.call(
+      dependencies.repository,
+      user,
+      new Uint8Array(body),
+    );
+    return reply.code(201).send({ image_ref: imageRef });
+  });
+
+  app.post(
+    "/v1/videos",
+    { bodyLimit: MAX_VIDEO_BYTES },
+    async (request, reply) => {
+      const user = await authenticate(request, reply);
+      if (!user) return reply;
+      const storeVideo = dependencies.repository.storeVideo;
+      if (!storeVideo) {
+        return sendProblem(
+          reply,
+          problem(
+            404,
+            "Not found",
+            "This server does not accept raw video uploads.",
+            request.url,
+          ),
+        );
+      }
+      const mediaType = videoMediaType(request.headers["content-type"]);
+      const body = request.body;
+      if (!mediaType || !Buffer.isBuffer(body)) {
+        return sendProblem(
+          reply,
+          problem(
+            400,
+            "Invalid request",
+            "Video must be MP4, MOV, or WebM.",
+            request.url,
+          ),
+        );
+      }
+      try {
+        const imageRef = await storeVideo.call(
+          dependencies.repository,
+          user,
+          new Uint8Array(body),
+          mediaType,
+        );
+        return reply.code(201).send({ image_ref: imageRef });
+      } catch (error) {
+        if (error instanceof VideoRejected) {
+          const title =
+            error.status === 413
+              ? "Video too large"
+              : error.status >= 500
+                ? "Video processing failed"
+                : "Invalid request";
+          return sendProblem(
+            reply,
+            problem(error.status, title, error.message, request.url),
+          );
+        }
+        throw error;
+      }
+    },
+  );
 
   app.post("/v1/scans", async (request, reply) => {
     const user = await authenticate(request, reply);
@@ -239,11 +352,20 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     if (
       error instanceof Error &&
       "statusCode" in error &&
-      error.statusCode === 400
+      typeof error.statusCode === "number" &&
+      error.statusCode >= 400 &&
+      error.statusCode < 500
     ) {
+      const tooLarge =
+        error.statusCode === 413 && request.url.startsWith("/v1/videos");
       sendProblem(
         reply,
-        problem(400, "Invalid request", error.message, request.url),
+        problem(
+          error.statusCode,
+          tooLarge ? "Video too large" : "Invalid request",
+          tooLarge ? "Video must be 25 MB or smaller." : error.message,
+          request.url,
+        ),
       );
       return;
     }

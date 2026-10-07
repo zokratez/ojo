@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 
 import { buildApp } from "../src/app.js";
+import { UnavailableVisionService } from "../src/vision.js";
 import type {
   AuthenticatedUser,
   Authenticator,
@@ -99,6 +100,16 @@ class FakeRepository implements ScanRepository {
         category: result.category,
         confidence: result.confidence,
         alternates: result.alternates,
+        exact_name: result.exact_name,
+        printed_text: result.printed_text,
+        model_codes: result.model_codes,
+        colors: result.colors,
+        materials: result.materials,
+        font_name: result.font_name,
+        font_size: result.font_size,
+        size: result.size,
+        depth: result.depth,
+        visible_attributes: result.visible_attributes,
       },
     };
     this.records.set(id, updated);
@@ -112,7 +123,11 @@ class FakeRepository implements ScanRepository {
   ): Promise<ScanRecord> {
     const current = this.records.get(id);
     if (!current) throw new Error("missing test scan");
-    const updated: ScanRecord = { ...current, status: "failed" };
+    const updated: ScanRecord = {
+      ...current,
+      status: "failed",
+      failure: _problem,
+    };
     this.records.set(id, updated);
     return updated;
   }
@@ -124,6 +139,15 @@ class FakeVision implements VisionService {
       label: "Ray-Ban Wayfarer RB2140, tortoise",
       category: "eyewear",
       confidence: 0.87,
+      exact_name: "Ray-Ban Wayfarer RB2140",
+      printed_text: ["Ray-Ban"],
+      model_codes: ["RB2140"],
+      colors: ["tortoise"],
+      materials: ["acetate"],
+      font_name: null,
+      font_size: null,
+      size: null,
+      depth: null,
       visible_attributes: {
         colors: ["tortoise"],
         text_seen: ["Ray-Ban"],
@@ -236,6 +260,43 @@ describe("Recognition Core API contract", () => {
       expectContract("Problem", response.json());
     },
   );
+
+  it("does not invent a product when vision is unavailable", async () => {
+    await app.close();
+    repository = new FakeRepository();
+    app = buildApp({
+      auth: new FakeAuth(),
+      repository,
+      vision: new UnavailableVisionService(),
+    });
+    const created = await app.inject({
+      method: "POST",
+      url: "/v1/scans",
+      headers: { authorization: `Bearer ${user.token}` },
+      payload: requestBody,
+    });
+    expect(created.statusCode).toBe(201);
+    await vi.waitFor(() =>
+      expect(repository.records.get(scanId)?.status).toBe("failed"),
+    );
+    expect(repository.records.get(scanId)?.identification).toBeUndefined();
+    const response = await app.inject({
+      method: "GET",
+      url: `/v1/scans/${scanId}/events`,
+      headers: { authorization: `Bearer ${user.token}` },
+    });
+    expect(response.statusCode).toBe(200);
+    const data = response.body.match(/^data: (.+)$/m)?.[1];
+    const scan = JSON.parse(data ?? "null") as {
+      status?: string;
+      identification?: unknown;
+      failure?: { detail?: string };
+    };
+    expect(scan.status).toBe("failed");
+    expect(scan.identification).toBeUndefined();
+    expect(scan.failure?.detail).toContain("ANTHROPIC_API_KEY");
+    expectContract("Scan", scan);
+  });
 
   it("POST /v1/scans rejects an invalid body with problem+json", async () => {
     const response = await app.inject({

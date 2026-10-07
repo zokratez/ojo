@@ -18,6 +18,7 @@ interface ScanRow {
   image_key: string;
   capture: CreateScanRequest["capture"];
   status: ScanStatus;
+  error?: Problem | null;
   identifications: Array<{ payload: VisionIdentification }> | null;
 }
 
@@ -74,7 +75,9 @@ export class SupabaseScanRepository implements ScanRepository {
   async find(user: AuthenticatedUser, id: string): Promise<ScanRecord | null> {
     const { data, error } = await this.client(user)
       .from("scans")
-      .select("id,user_id,image_key,capture,status,identifications(payload)")
+      .select(
+        "id,user_id,image_key,capture,status,error,identifications(payload)",
+      )
       .eq("id", id)
       .maybeSingle();
     if (error) throw error;
@@ -132,7 +135,11 @@ export class SupabaseScanRepository implements ScanRepository {
       .update({ status: "failed", latency_ms: latencyMs, error: problem })
       .eq("id", id);
     if (error) throw error;
-    return { ...(await this.requiredFind(user, id)), status: "failed" };
+    return {
+      ...(await this.requiredFind(user, id)),
+      status: "failed",
+      failure: problem,
+    };
   }
 
   private async requiredFind(
@@ -152,8 +159,20 @@ export class SupabaseScanRepository implements ScanRepository {
           category: payload.category,
           confidence: payload.confidence,
           alternates: payload.alternates,
+          exact_name: payload.exact_name,
+          printed_text: payload.printed_text,
+          model_codes: payload.model_codes,
+          colors: payload.colors,
+          materials: payload.materials,
+          font_name: payload.font_name,
+          font_size: payload.font_size,
+          size: payload.size,
+          depth: payload.depth,
+          visible_attributes: payload.visible_attributes,
         }
       : undefined;
+    const failure =
+      row.status === "failed" && row.error ? row.error : undefined;
     return {
       id: row.id,
       userId: row.user_id,
@@ -161,6 +180,7 @@ export class SupabaseScanRepository implements ScanRepository {
       capture: row.capture,
       status: row.status,
       ...(identification ? { identification } : {}),
+      ...(failure ? { failure } : {}),
     };
   }
 }

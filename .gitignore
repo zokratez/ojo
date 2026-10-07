@@ -3,3 +3,5 @@ server/dist/
 server/.env
 server/supabase/.temp/
 ios/.build/
+data/
+server/.env.local
